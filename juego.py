@@ -4,7 +4,7 @@
 
 from game_logic import (
     dibujar, pedir_flota, pedir_disparo, describir_disparo,
-    mostrar_instructivo, disparar, todos_hundidos, tablero_a_texto,
+    disparar, todos_hundidos, tablero_a_texto,
 )
 from server import iniciar_servidor
 from client import iniciar_cliente
@@ -66,8 +66,7 @@ def menu():
         print("1. Modo local (2 jugadores, 1 computadora)")
         print("2. Multijugador LAN - Jugador 1 (servidor)")
         print("3. Multijugador LAN - Jugador 2 (cliente)")
-        print("4. Cómo jugar (instructivo)")
-        print("5. Salir")
+        print("4. Salir")
         opcion = input("Elige una opción: ").strip()
         if opcion == "1":
             modo_local()
@@ -76,8 +75,6 @@ def menu():
         elif opcion == "3":
             iniciar_cliente()
         elif opcion == "4":
-            mostrar_instructivo()
-        elif opcion == "5":
             print("¡Hasta luego!")
             return
         else:
