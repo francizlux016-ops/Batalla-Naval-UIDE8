@@ -102,7 +102,7 @@ Este proyecto se distribuye bajo la licencia **MIT** (ver archivo `LICENSE`).
 - **Autoría:** el diseño (Fase 1 y 2), la arquitectura y la integración del proyecto son del equipo: Francis Simba, Joaquín Haro y Dylan Andi.
 - **Librerías de terceros:** ninguna. Solo se usa la biblioteca estándar de Python (como `tkinter`, `socket` y `threading`), distribuida bajo la licencia de Python Software Foundation.
 - **Uso de IA:** se utilizó **Claude (Anthropic)** de forma puntual, como apoyo en consultas técnicas y en la redacción de la documentación. Las decisiones del proyecto fueron del equipo.
-- **Código de terceros / recursos visuales:** no se copió código de otras fuentes ni se usaron imágenes externas en el código. El logo de la UIDE aparece solo en el informe académico.
+- **Código de terceros / recursos visuales:** no se copió código de otras fuentes ni se usaron imágenes externas en el código. Los stickers del chat de burlas del modo en red (calavera, pulpo, tiburón, barco hundiéndose y loro) fueron generados con Claude (Anthropic): son dibujos originales hechos con código (Tkinter), no son imágenes de terceros ni se descargaron de ningún sitio. El logo de la UIDE aparece solo en el informe académico.
 - **Diagramas:** elaborados por el equipo (Fase 2); ver carpeta `docs/`.
 
 ## Bitácora de gestión de conflictos

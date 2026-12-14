@@ -9,6 +9,7 @@
 # y el otro se une escribiendo su IP (cliente), con sockets TCP.
 # PARTE 3: sonidos (sonidos.py) y el barco de victoria que cruza la pantalla.
 # PARTE 4: misiones, monedas y skins de barcos (progreso.py). En red, cada jugador ve la skin del otro.
+# PARTE 5: chat de burlas en red (stickers y mensajes cortos con límite de envío), en chat_stickers.py.
 # Las reglas del juego siguen estando en game_logic.py y el bot en bot.py.
 
 import atexit
@@ -17,12 +18,14 @@ import queue
 import random
 import socket
 import threading
+import time
 import tkinter as tk
 
 from game_logic import (
     TAMANO, LETRAS, LARGOS, crear_tablero, colocar_barco, casillas_del_barco,
     disparar, todos_hundidos, barco_hundido, nombre_casilla, crear_flota,
 )
+import chat_stickers as chat
 import progreso
 import sonidos
 from bot import (
@@ -111,6 +114,16 @@ juego = {
     "registrado": False,       # True cuando ya se guardó el resultado de la partida
     "resumen": None,           # misiones cumplidas en la última partida
     "skins_jugadores": ["clasico", "clasico"],   # skin de cada jugador (en red se intercambian)
+    # ---- chat de burlas (solo en red) ----
+    "chat_ultimo_envio": -999.0,   # hora (time.monotonic) del último envío, para el límite de tiempo
+    "chat_silenciado": False,      # True: no se muestran las burlas del rival
+    "chat_panel": None,            # panel con stickers y mensajes
+    "chat_lbl_espera": None,       # texto del panel que dice cuánto falta para volver a enviar
+    "chat_btn_silencio": None,
+    "chat_icono": None,            # burbuja de la barra de arriba
+    "chat_token": 0,               # cambia en cada batalla para detener el refresco del icono anterior
+    "chat_aviso": None,            # sticker o mensaje que muestra el rival en la esquina
+    "chat_aviso_id": 0,
 }
 
 
@@ -132,6 +145,11 @@ def limpiar():
     juego["menu_abierto"] = False
     juego["olas"] = None
     juego["bob"] = None
+    juego["chat_panel"] = None
+    juego["chat_lbl_espera"] = None
+    juego["chat_btn_silencio"] = None
+    juego["chat_icono"] = None
+    juego["chat_aviso"] = None
 
 
 def despues(ms, funcion, *argumentos):
@@ -1045,6 +1063,8 @@ def construir_batalla(izq, der):
         duelo = juego["nombres"][0] + "  vs  " + juego["nombres"][1]
     tk.Label(barra, text=duelo, bg=MADERA_OSCURA, fg=PERGAMINO, font=(FUENTE, 11, "italic")).pack(side="left", padx=14, pady=14)
     boton(barra, "Menú", abrir_menu, 7).pack(side="right", padx=(0, 14), pady=10)
+    if en_red():
+        crear_icono_chat(barra)
     juego["lbl_tiempo"] = tk.Label(barra, text="Tiempo  " + formato_tiempo(juego["segundos"]), bg=MADERA_OSCURA,
                                    fg=ORO, font=(FUENTE, 15, "bold"))
     juego["lbl_tiempo"].pack(side="right", padx=20)
@@ -1623,10 +1643,186 @@ def leer_mensajes(red):
             linea = red["archivo"].readline()
             if linea == "":
                 break
+            if linea.startswith("CHAT|"):
+                # límite de tiempo también al recibir: un cliente modificado no puede hacer spam
+                ahora = time.monotonic()
+                if ahora - red.get("chat_ultimo", -999.0) < chat.ESPERA - 2:
+                    continue
+                red["chat_ultimo"] = ahora
             red["cola"].put(linea.strip())
     except (OSError, ValueError):
         pass
     red["cola"].put("DESCONECTADO")
+
+
+# ====================================================================
+#  Chat de burlas (solo en el modo en red)
+#  Por la red viaja solo "CHAT|S|n" (sticker n) o "CHAT|M|n" (mensaje n): nunca texto libre.
+#  El límite de envío se controla en dos sitios: aquí (el que envía) y en leer_mensajes (el que recibe).
+# ====================================================================
+
+def segundos_espera_chat():
+    """Segundos que faltan para poder enviar otra burla (0 = ya se puede)."""
+    resto = chat.ESPERA - (time.monotonic() - juego["chat_ultimo_envio"])
+    return max(0, math.ceil(resto))
+
+
+def crear_icono_chat(barra):
+    """Burbuja de mensaje en la barra de arriba. Muestra la cuenta atrás cuando hay que esperar."""
+    icono = tk.Canvas(barra, width=46, height=40, bg=MADERA_OSCURA, highlightthickness=0, cursor="hand2")
+    icono.pack(side="right", padx=(0, 12), pady=10)
+    icono.bind("<Button-1>", alternar_panel_chat)
+    juego["chat_icono"] = icono
+    juego["chat_token"] = juego["chat_token"] + 1
+    refrescar_chat(juego["chat_token"])
+
+
+def refrescar_chat(token):
+    """Cada 0,2 s actualiza el icono y el texto del panel con el tiempo de espera."""
+    icono = juego["chat_icono"]
+    if token != juego["chat_token"] or icono is None:
+        return
+    espera = segundos_espera_chat()
+    try:
+        icono.delete("icono")
+        if espera == 0:
+            chat.dibujar_icono(icono, ORO, "")
+        else:
+            chat.dibujar_icono(icono, "#8a7a55", str(espera))
+        if juego["chat_lbl_espera"] is not None:
+            if espera == 0:
+                juego["chat_lbl_espera"].config(text="Listo para enviar", fg=COLOR_AVISO)
+            else:
+                juego["chat_lbl_espera"].config(text="Podrás enviar otra en " + str(espera) + " s", fg="#ff9a7a")
+    except tk.TclError:
+        return
+    ventana.after(200, refrescar_chat, token)
+
+
+def alternar_panel_chat(evento=None):
+    if juego["chat_panel"] is not None:
+        cerrar_panel_chat()
+    elif juego["pantalla"] == "batalla" and not juego["fin"]:
+        abrir_panel_chat()
+
+
+def abrir_panel_chat():
+    """Panel pequeño en la esquina de arriba a la derecha con los 5 stickers y los 5 mensajes."""
+    panel = tk.Frame(ventana, bg=MADERA_OSCURA, highlightbackground=ORO, highlightthickness=2, padx=8, pady=6)
+    panel.place(in_=juego["canvas"], relx=1.0, x=-6, y=4, anchor="ne")
+    juego["chat_panel"] = panel
+
+    cabecera = tk.Frame(panel, bg=MADERA_OSCURA)
+    cabecera.pack(fill="x")
+    tk.Label(cabecera, text="Burlas piratas", bg=MADERA_OSCURA, fg=ORO, font=(FUENTE, 13, "bold")).pack(side="left")
+    tk.Button(cabecera, text="X", command=cerrar_panel_chat, bg="#7a1d1d", fg="white", relief="flat", bd=0,
+              font=(FUENTE, 10, "bold"), cursor="hand2", width=3).pack(side="right")
+    juego["chat_lbl_espera"] = tk.Label(panel, text="", bg=MADERA_OSCURA, fg=COLOR_AVISO, font=(FUENTE, 10, "italic"))
+    juego["chat_lbl_espera"].pack(fill="x", pady=(0, 4))
+
+    fila = tk.Frame(panel, bg=MADERA_OSCURA)
+    fila.pack()
+    for i in range(len(chat.STICKERS)):
+        lienzo = tk.Canvas(fila, width=72, height=72, bg=FONDO_MAR, highlightthickness=1,
+                           highlightbackground=MADERA, cursor="hand2")
+        lienzo.pack(side="left", padx=3)
+        chat.dibujar_sticker(lienzo, i, 36, 36, 70)
+        lienzo.bind("<Button-1>", lambda e, n=i: enviar_chat("S", n))
+
+    for i in range(len(chat.MENSAJES)):
+        tk.Button(panel, text=chat.MENSAJES[i], command=lambda n=i: enviar_chat("M", n), bg=PERGAMINO,
+                  fg=MADERA_OSCURA, activebackground="#f4d479", font=(FUENTE, 11, "bold"), relief="raised",
+                  bd=2, cursor="hand2").pack(fill="x", pady=2)
+
+    juego["chat_btn_silencio"] = tk.Button(panel, text="", command=alternar_silencio, bg=MADERA, fg=PERGAMINO,
+                                           activebackground=MADERA_OSCURA, activeforeground=ORO,
+                                           font=(FUENTE, 10, "bold"), relief="raised", bd=2, cursor="hand2")
+    juego["chat_btn_silencio"].pack(fill="x", pady=(6, 0))
+    texto_boton_silencio()
+
+
+def cerrar_panel_chat():
+    panel = juego["chat_panel"]
+    juego["chat_panel"] = None
+    juego["chat_lbl_espera"] = None
+    juego["chat_btn_silencio"] = None
+    if panel is not None:
+        try:
+            panel.destroy()
+        except tk.TclError:
+            pass
+
+
+def texto_boton_silencio():
+    boton_silencio = juego["chat_btn_silencio"]
+    if boton_silencio is None:
+        return
+    if juego["chat_silenciado"]:
+        boton_silencio.config(text="Burlas del rival: SILENCIADAS (activar)")
+    else:
+        boton_silencio.config(text="Silenciar burlas del rival")
+
+
+def alternar_silencio():
+    juego["chat_silenciado"] = not juego["chat_silenciado"]
+    if juego["chat_silenciado"]:
+        quitar_aviso_chat(juego["chat_aviso_id"])
+    texto_boton_silencio()
+
+
+def enviar_chat(tipo, indice):
+    """Manda un sticker ("S") o un mensaje ("M") al rival, si ya pasó el tiempo de espera."""
+    if not en_red() or juego["pantalla"] != "batalla" or juego["fin"]:
+        return
+    if segundos_espera_chat() > 0:
+        return
+    juego["chat_ultimo_envio"] = time.monotonic()
+    enviar_red("CHAT|" + tipo + "|" + str(indice))
+    cerrar_panel_chat()
+
+
+def recibir_chat(partes):
+    """El rival mandó una burla: se muestra unos segundos en la esquina de arriba a la derecha."""
+    if juego["pantalla"] != "batalla" or juego["chat_silenciado"] or len(partes) < 3:
+        return
+    tipo = partes[1]
+    indice = int(partes[2])
+    if tipo == "S" and 0 <= indice < len(chat.STICKERS):
+        mostrar_aviso_chat(tipo, indice)
+    elif tipo == "M" and 0 <= indice < len(chat.MENSAJES):
+        mostrar_aviso_chat(tipo, indice)
+
+
+def mostrar_aviso_chat(tipo, indice):
+    quitar_aviso_chat(juego["chat_aviso_id"])
+    marco = tk.Frame(ventana, bg=ORO, padx=3, pady=3)
+    marco.place(in_=juego["canvas"], relx=1.0, x=0, y=0, anchor="ne")
+    if tipo == "S":
+        lienzo = tk.Canvas(marco, width=80, height=80, bg=FONDO_MAR, highlightthickness=0)
+        lienzo.pack()
+        chat.dibujar_sticker(lienzo, indice, 40, 40, 78)
+    else:
+        interior = tk.Frame(marco, width=80, height=80, bg=PERGAMINO)
+        interior.pack_propagate(False)
+        interior.pack()
+        tk.Label(interior, text=chat.MENSAJES[indice], wraplength=72, justify="center", bg=PERGAMINO,
+                 fg=MADERA_OSCURA, font=(FUENTE, 10, "bold")).pack(expand=True, fill="both")
+    juego["chat_aviso"] = marco
+    juego["chat_aviso_id"] = juego["chat_aviso_id"] + 1
+    ventana.after(chat.VISIBLE_MS, quitar_aviso_chat, juego["chat_aviso_id"])
+
+
+def quitar_aviso_chat(ident):
+    """Quita el aviso del rival (solo si sigue siendo el mismo: así uno nuevo no se borra antes de tiempo)."""
+    if ident != juego["chat_aviso_id"] or juego["chat_aviso"] is None:
+        return
+    marco = juego["chat_aviso"]
+    juego["chat_aviso"] = None
+    try:
+        marco.destroy()
+    except tk.TclError:
+        pass
+
 
 
 def hilo_servidor(servidor, red):
@@ -1839,6 +2035,8 @@ def manejar_mensaje(texto):
     elif tipo == "ERROR_CONEXION":
         pantalla_espera("No se pudo conectar", "No encontré la partida.\nRevisa la IP, que el otro capitán ya haya creado la\npartida y que estén en la misma red.\n\n(" + partes[1] + ")",
                         "Volver", pantalla_multijugador)
+    elif tipo == "CHAT":
+        recibir_chat(partes)
     elif tipo == "CONECTADO" and modo == "cliente":
         enviar_red("HOLA|" + juego["mi_nombre"] + "|" + juego["datos"]["skin"])
         pantalla_espera("¡Conectado!", "Esperando que el servidor prepare la partida...", "Salir", pantalla_inicio)
